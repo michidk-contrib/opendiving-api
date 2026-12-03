@@ -275,27 +275,21 @@ def signed_delta_seconds(
     return (wall_clock(left_start, left_offset) - wall_clock(right_start, right_offset)).total_seconds()
 
 
-def starts_before(
-    left_start: datetime,
-    left_offset: int | None,
-    right_start: datetime,
-    right_offset: int | None,
-) -> bool:
-    """Whether the left start comes first, on whichever clock both sides can speak.
+def seconds_on_one_clock(starts: Sequence[tuple[datetime, int | None]]) -> list[float]:
+    """Each start's place on one clock shared by all of them, in seconds from the earliest.
 
-    `delta_seconds` above answers *how far apart*; this answers *which way round*, under the
-    identical rule, because the two questions are asked of the same pair and an ordering
-    derived any other way would contradict the distance. A merge asks it twice: of the two
-    dives, to decide which of them survives, and of their two primary recordings, to decide
-    which record's samples are the axis and which are the ones offset onto it.
-
-    Strict, so two starts that are equal on the comparison clock are neither before the
-    other and the caller has to break the tie itself - which is what stops the answer
-    depending on the order the pair was passed in.
+    `signed_delta_seconds`' rule taken over every start at once rather than over a pair:
+    instants where every start records an offset, wall clocks where any does not. Pairwise,
+    three starts of which one has no offset could be ordered three ways round, an instant
+    difference between two of them disagreeing with the wall-clock difference each has with
+    the third; on one clock every start has one place.
     """
-    if left_offset is not None and right_offset is not None:
-        return left_start < right_start
-    return wall_clock(left_start, left_offset) < wall_clock(right_start, right_offset)
+    if not starts:
+        return []
+    instants = all(offset is not None for _, offset in starts)
+    clock = [start if instants else wall_clock(start, offset) for start, offset in starts]
+    origin = min(clock)
+    return [(moment - origin).total_seconds() for moment in clock]
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,9 +343,9 @@ def is_same_recording(incoming: RecordingFacts, stored: RecordingFacts) -> bool:
     writes the diver's `<divenumber>`, not the computer's `<internaldivenumber>`.
 
     **A shared serial yields to the span on a recording the merge action produced**
-    (`stored.merged`). It spans both halves of an interrupted dive under the first half's
-    start, so a file of the first half alone shares its serial and start and would fill it
-    from half a dive. Only the profile's parser key marks one here; a merged recording whose
+    (`stored.merged`). It spans every piece of a dive under the first piece's start, so a file
+    of the first piece alone shares its serial and start and would fill it from part of a
+    dive. Only the profile's parser key marks one here; a merged recording whose
     key a re-derivation replaced is recognised by its files' starts, which the database
     cannot answer and `dive_files.is_same_stored_recording` reads (`holds_another_start`).
 
@@ -410,7 +404,7 @@ def holds_another_start(stored: RecordingFacts, file_starts: Sequence[tuple[date
     """Whether a recording's kept files state a start beyond the gate's tolerance of its own.
 
     No recording this gate built can: it admits a file only within that tolerance of the
-    stored start. A merge's can, holding both halves' files under the first half's start -
+    stored start. A merge's can, holding every piece's files under the first piece's start -
     which is how one is recognised once a re-derivation has replaced its `merge` profile.
     """
     if stored.start_time is None:
@@ -426,11 +420,11 @@ def holds_listed_start(stored: RecordingFacts, start: datetime, offset: int | No
 
     Within the same-recording tolerance of the recording's own start, on the gates' clock;
     or, on a merge's recording, anywhere from its start through the end of its samples, which
-    is where the later record it absorbed began. The device is the caller's to have compared.
+    is where each later record it absorbed began. The device is the caller's to have compared.
 
     Asked by the dive-computer list and by logbook import alike (`dive_files.merge_holding`),
     so a record the list holds is one an import adds no dive for. No gate asks the span clause:
-    a file of a merged span's later half would fill the merge from half a dive, and a record
+    a file of a merged span's later piece would fill the merge from part of a dive, and a record
     the merge holds belongs to it instead.
     """
     if stored.start_time is None:
