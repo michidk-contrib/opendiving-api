@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from fastcrud import PaginatedListResponse, compute_offset, paginated_response
-from sqlalchemy import ColumnElement, delete
+from sqlalchemy import ColumnElement, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -163,6 +163,7 @@ from ...services.dive_recordings import (
 from ...services.dive_stats import recalculate_dive_stats
 from ...services.gear_stats import recalculate_gear_dive_counts
 from ...services.person_connections import resolve_people_references
+from ...services.recording_clocks import settle_clocks
 from ...services.recording_shape import gate_figures
 from ..idempotency import IdempotentCreate
 
@@ -344,6 +345,20 @@ async def _after_dive_write(db: AsyncSession, user_id: int) -> None:
     await invalidate_dive_site_caches(user_id)
     await invalidate_contact_caches(user_id)
     await invalidate_course_caches(user_id)
+
+
+async def _after_recordings_write(db: AsyncSession, user_id: int, dive: DiveReadInternal) -> None:
+    """Bring what embeds a dive up to date after a committed change to its recordings.
+
+    Its reads embed every recording, so they go. Where the change moved the dive's time - a
+    computer that knows its time zone now gives it (`settle_clocks`) - everything a diver's own
+    change of the time brings follows too.
+    """
+    now = (await db.execute(select(Dive.start_time, Dive.utc_offset_minutes).where(Dive.id == dive.id))).one_or_none()
+    if now is not None and (now.start_time, now.utc_offset_minutes) != (dive.start_time, dive.utc_offset_minutes):
+        await _after_dive_write(db, user_id)
+    else:
+        await invalidate_dive_caches(user_id)
 
 
 async def _resolve_vessels(
@@ -1463,6 +1478,14 @@ async def read_dive_merge_candidates(
     `merge_suggested` is true where at least two rows are, until `POST /dive/{uuid}/keep-separate`
     is called on this dive.
 
+    A dive another computer recorded of this one is listed and marked likely the same dive
+    however far apart the two clocks are: one holding a recording whose depth line is the same
+    line as one of this dive's recordings, and no recording of that recording's computer. Of
+    several such dives of one computer, only the one nearest in time is. Where its clock reads
+    7.5 minutes or more from this dive's, it is placed on this dive's clock, over this dive, and
+    its row's `clock_ahead` says how far its clock reads ahead; every other row's is 0. Rows
+    stand in the order of their places.
+
     The answer is cached, and any write to any of the caller's dives drops it. A dive that does
     not exist and one that belongs to another account are the same 404, exactly as
     `GET /dive/{uuid}`.
@@ -1516,9 +1539,12 @@ async def merge_dives(
     one dive. Merging them is the diver's call. From 2 to 100 dives, in any order.
 
     **The earliest dive survives**, by the clock rule import matching uses: by instant where every
-    dive records a UTC offset, by wall clock where any does not. The others are absorbed in that
-    order. Each one's recordings, files, sites, gear, species, people, tags and notes move onto
-    the surviving dive, its notes under a heading naming its number, and its cylinders fill the
+    dive records a UTC offset, by wall clock where any does not. Dives two computers recorded of
+    one dive, whose depth lines agree while their clocks are 7.5 minutes or more apart, are placed
+    where their lines agree, as the merge list places them, so the dive that list shows first
+    survives. The others are absorbed in that order.
+    Each one's recordings, files, sites, gear, species, people, tags and notes move onto the
+    surviving dive, its notes under a heading naming its number, and its cylinders fill the
     blanks of the ones the dives share and join the list where the surviving dive lacks them;
     the dive itself is deleted, no read finds it again and nothing here can be undone. Its uuid
     is the surviving dive's to an import and to `POST /dive-computers/known-dives`: a file or a
@@ -1542,7 +1568,9 @@ async def merge_dives(
     water and the average depth those folded samples hold, a stretch the computer was off
     counting only when it went off in the water; otherwise both stand as the surviving dive had
     them. Either way its maximum depth is the deepest any of its recordings reached, and another
-    computer's cylinder numbering is mapped onto this dive's own list.
+    computer's cylinder numbering is mapped onto this dive's own list. Each recording's
+    `clock_ahead` is worked out again, and where the surviving dive's time was a computer's
+    whose clock read ahead or behind, it moves onto the clock of the one that knows its time zone.
 
     404 when any uuid is not a live dive of yours, exactly as for a dive that does not exist. 422
     when fewer than 2 or more than 100 uuids are given or one is given twice, when any dive was
@@ -1672,7 +1700,7 @@ async def write_dive_recording(
     await recalculate_gear_dive_counts(db=db, user_id=current_user["id"])
     # Dive reads embed every recording, its files' metadata *and* the summary of the profile
     # extracted from them, so they're now stale.
-    await invalidate_dive_caches(current_user["id"])
+    await _after_recordings_write(db, current_user["id"], db_dive)
     await invalidate_gear_caches(current_user["id"])
 
     # Read back after the write rather than returned from it: the response is the *recording*
@@ -1853,7 +1881,7 @@ async def erase_dive_file(
     except DiveFileNotFoundError as exc:
         raise NotFoundException(str(exc)) from exc
 
-    await invalidate_dive_caches(current_user["id"])
+    await _after_recordings_write(db, current_user["id"], db_dive)
     return {"message": "Dive file deleted"}
 
 
@@ -1874,8 +1902,8 @@ async def erase_dive_recording(
     Removing the primary recording promotes the next one. The dive's entry and exit fixes are
     derived again from the files it still holds, cleared where none has one if this recording
     held files, and kept if it held none - removing no file, the deletion has no position to
-    take away. 404 unless the caller owns the dive, and 404 again when it has no such
-    recording.
+    take away. The remaining recordings' `clock_ahead` is worked out again. 404 unless the
+    caller owns the dive, and 404 again when it has no such recording.
     """
     db_dive = await _get_owned_dive(db, uuid, current_user)
     await _hold_dive(db, db_dive.id)
@@ -1889,10 +1917,11 @@ async def erase_dive_recording(
     held_files = await recording_holds_files(db=db, recording_id=recording_id)
 
     await delete_recording(db=db, recording_id=recording_id, dive_id=db_dive.id, commit=False)
+    await settle_clocks(db, dive_id=db_dive.id)
     await derive_dive_fixes(db=db, dive_id=db_dive.id, clear=held_files)
     await db.commit()
 
-    await invalidate_dive_caches(current_user["id"])
+    await _after_recordings_write(db, current_user["id"], db_dive)
     return {"message": "Dive recording deleted"}
 
 
@@ -1910,7 +1939,9 @@ async def patch_dive_recording(
     `{"primary": true}` moves it to ordinal 0 and shifts the rest down, keeping their order.
     That decides two things at once: which profile and readouts a single-chart client shows,
     and which one a one-profile-per-dive export writes. Not the dive's entry and exit fixes,
-    which follow the files' attach order whatever recording holds them.
+    which follow the files' attach order whatever recording holds them. Where none of the dive's
+    recordings records a UTC offset, the primary is also the one whose clock the others'
+    `clock_ahead` is measured against, so each is worked out again.
 
     `{"primary": false}` is a 422: some recording has to be primary, so there is no "make
     this one *not* primary" operation, and the diver means to promote a different one. 404
@@ -1924,9 +1955,10 @@ async def patch_dive_recording(
         await make_primary(db=db, recording_id=recording_id, dive_id=db_dive.id)
     except RecordingNotFoundError as exc:
         raise NotFoundException(str(exc)) from exc
+    await settle_clocks(db, dive_id=db_dive.id)
 
     await db.commit()
-    await invalidate_dive_caches(current_user["id"])
+    await _after_recordings_write(db, current_user["id"], db_dive)
 
     recordings = (await get_recordings_for_dives(db=db, dive_ids=[db_dive.id])).get(db_dive.id, [])
     return next(recording for recording in recordings if recording.uuid == rid)

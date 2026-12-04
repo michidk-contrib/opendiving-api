@@ -6314,8 +6314,31 @@ skipping its clause; same dive strict — Subsurface's `likely_same` on a differ
 one-sided figures block; same dive loose — the start window alone. Δ is between instants when both
 sides carry an offset, else between wall clocks; rejected: borrowing the account's or dive's offset,
 which DiveJSON §5.2 forbids. Attach applies same-recording within the target dive; import applies
-same-recording then strict, never loose; a dive nothing places is asked its time only where one side
-holds no recording.
+same-recording, then strict, then the profile rule, never loose; a dive nothing places is asked its
+time only where one side holds no recording.
+
+## Two computers are one dive by their depth lines, whatever their clocks say
+
+`same_dive_by_profile` joins two devices' recordings whose spans differ by ten minutes or less,
+whose deepest readings pass the strict gate's tolerance, and whose depth lines, one laid over the
+other, agree within it over 95 % of the time either is in the water, neither recording more than ten
+minutes outside the other. A line within a metre over the middle half of its time in the water
+matches nothing: two pool sessions are one line. The clocks play no part. Import asks it after the
+strict gate and only within the 26-hour candidate window, since an upload applied at once attaches
+with nobody to confirm it; the merge list asks it of the whole log, and a merge orders the dives it
+joins where their lines agree. Rejected: rounding the shift to quarter hours, which leaves a clock
+that was simply wrong drawn off its dive.
+
+## `clock_ahead` is derived, and never typed
+
+A recording's `clock_ahead` is where its clock puts its start less where the profile rule puts it,
+against a reference: of the recordings with samples, the first carrying a UTC offset in the
+account's order of computers, else the first by ordinal. Under 7.5 minutes, half the smallest step a
+time zone moves by, it is 0, so a clock a minute off is drawn a minute off. `settle_clocks` works it
+out wherever a dive's recordings change, and no route takes it. A dive whose start is the own start
+of a corrected recording moves onto the reference's clock; a typed start equals no recording's and
+stays. Rejected: a backfill; old rows keep 0, where each is drawn, until their recordings next
+change.
 
 ## A shared serial settles two files of one dive, except on a merge's recording
 
@@ -6412,13 +6435,13 @@ index holds.
 
 A document dive landing on a stored dive by anything but its identifier - its time, or every
 recording placed - is not created; the stored dive takes each member it leaves empty
-(`PlannedDiveFill`): what the document states, never a figure worked out from its profile. A list is
-taken whole or not at all; start, dive time and number never change; fixes fill only while no file
-is read for them; cylinders pair as `fill_dive_mixtures` pairs them, a position trusted only on the
-primary, unless a recording's write did. Recordings reaching several dives fill the earliest; a dive
-created beside an unplaced recording fills nothing. The cost, accepted: a value the diver cleared
-fills again on a re-import. Rejected: filling only on a time match, which drops a recording-matched
-dive's notes.
+(`PlannedDiveFill`): what the document states, and what the import worked out from its profile,
+noted `value_derived` only where the stored dive took it. A list is taken whole or not at all;
+start, dive time and number never change; fixes fill only while no file is read for them; cylinders
+pair as `fill_dive_mixtures` pairs them, a position trusted only on the primary, unless a
+recording's write did. Recordings reaching several dives fill the earliest; a dive created beside an
+unplaced recording fills nothing. The cost, accepted: a value the diver cleared fills again on a
+re-import. Rejected: filling only on a time match, which drops a recording-matched dive's notes.
 
 ## The profile's provenance is published as a closed enum, not as `parser_key`
 
