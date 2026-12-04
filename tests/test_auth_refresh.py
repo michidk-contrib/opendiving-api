@@ -373,6 +373,14 @@ class TestRefreshTokenReuseLogging(SignedInAccount):
     malformed token, which is noise rather than a security event.
     """
 
+    @pytest.fixture(autouse=True)
+    def _no_rate_limiter(self):
+        # The limiter logs once per process as it stops or resumes enforcing, so whether its
+        # record lands in these tests' `caplog` would otherwise depend on which test in the
+        # worker reached it first.
+        with patch("src.app.api.v1.auth.enforce_rate_limit", new_callable=AsyncMock):
+            yield
+
     @pytest.mark.asyncio
     async def test_reuse_logs_a_warning_naming_the_account(self, mock_db, caplog):
         blacklist = FakeTokenBlacklist()
