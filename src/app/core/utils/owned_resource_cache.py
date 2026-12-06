@@ -55,9 +55,8 @@ class OwnedResourceCache[InternalT, PublicT]:
       ordering. `GET /courses` sorts `start_date DESC NULLS LAST` with a `uuid` tie-break,
       and no path through this factory can produce it - `get_multi` and
       `core/utils/search.py::search_multi` both resolve a sort column to a bare `desc()`,
-      with no `nullslast()` reachable and (in `search_multi`'s case) only one sort column by
-      signature. So one hand-written `select()` serves both its searched and unsearched
-      branches. Like `trips.py` it still constructs one of these for the key shapes.
+      with no `nullslast()` reachable. So one hand-written `select()` serves both its
+      searched and unsearched branches. Like `trips.py` it still constructs one of these for the key shapes.
     - `passkeys.py` - the first of those that opt out for the opposite reason: not
       *enriched*, not cached at all. `GET /user/passkeys` is unpaginated and returns the
       handful of rows registration lets an account accumulate, and nothing anywhere embeds a
@@ -124,8 +123,8 @@ class OwnedResourceCache[InternalT, PublicT]:
         resource_name: str,
         crud: Any,
         to_public: Callable[[InternalT, uuid_pkg.UUID], PublicT] | None = None,
-        sort_columns: str | None = None,
-        sort_orders: str = "asc",
+        sort_columns: str | list[str] | None = None,
+        sort_orders: str | list[str] = "asc",
         search_columns: tuple[str, ...] = (),
         list_expiration: int = 60,
     ) -> None:
@@ -142,8 +141,9 @@ class OwnedResourceCache[InternalT, PublicT]:
             into the resource's public response shape. Omitted, like `sort_columns`, by a
             resource that keeps an instance for its key shape alone; `read_list` then
             raises.
-        sort_columns / sort_orders: str
-            Passed through to `crud.get_multi` for the list endpoint. `sort_columns` may be
+        sort_columns / sort_orders: str | list[str]
+            Passed through to `crud.get_multi` for the list endpoint, a list naming a
+            tie-break after the first column. `sort_columns` may be
             omitted only by a resource that opts out of `read_list` entirely and keeps an
             instance for `list_cache_key_prefix` alone - `trips.py` and `dive_sites.py`, their
             orders being aggregates over another table rather than columns of their own.
@@ -182,7 +182,7 @@ class OwnedResourceCache[InternalT, PublicT]:
         )(self._read_list_uncached)
 
     @property
-    def _required_sort_column(self) -> str:
+    def _required_sort_column(self) -> str | list[str]:
         """The sort column, for the two paths that cannot proceed without one.
 
         Reached only through `read_list`, which a resource that declared no sort column
